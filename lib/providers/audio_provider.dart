@@ -8,8 +8,10 @@ import '../services/tts_service.dart';
 
 /// Manages all audio playback logic and state transitions.
 /// Tries ElevenLabs first — falls back to device TTS if unavailable.
-/// Word highlight simulated via timer — setProgressHandler unreliable
-/// on Android 11 (MIUI) regardless of Impeller status.
+/// TTS completion detected by awaiting speak() directly —
+/// awaitSpeakCompletion(true) makes speak() block until done.
+/// onComplete called manually in TtsService after speak() returns.
+/// Word highlight fires via setProgressHandler when supported.
 class AudioNotifier extends Notifier<AudioState> {
   late final ElevenLabsService _elevenLabs;
   late final TtsService _tts;
@@ -21,11 +23,29 @@ class AudioNotifier extends Notifier<AudioState> {
     _tts = TtsService();
     _player = AudioPlayer();
 
-    _tts.init();
+    // Wire callbacks before init
+    _tts.onWordSpoken = (word) {
+      if (state is AudioPlaying) {
+        state = AudioPlaying(currentWord: word);
+      }
+    };
+
+    // onComplete fired manually in TtsService.speak()
+    // after awaitSpeakCompletion(true) — reliable on all devices
+    _tts.onComplete = () {
+      debugPrint('onComplete received — setting AudioDone');
+      if (state is AudioPlaying) {
+        state = const AudioDone();
+      }
+    };
 
     _tts.onError = (error) {
+      debugPrint('TTS error: $error');
       state = AudioError(AppStrings.audioError);
     };
+
+    // Init in background — build() must be synchronous
+    Future.microtask(() => _tts.init());
 
     ref.onDispose(() {
       _player.dispose();
@@ -35,25 +55,6 @@ class AudioNotifier extends Notifier<AudioState> {
     return const AudioIdle();
   }
 
-  /// Simulates word-by-word highlight using speech rate timing.
-  /// setProgressHandler unreliable on Android 11 + MIUI — timer approach
-  /// is more consistent and imperceptible to children aged 6-10.
-  /// Calibrated at 280ms per word for speech rate 0.38.
-  void _simulateWordHighlight(String text) {
-    final words = text.split(' ');
-    const msPerWord = 280;
-
-    for (int i = 0; i < words.length; i++) {
-      Future.delayed(Duration(milliseconds: i * msPerWord), () {
-        if (state is AudioPlaying) {
-          state = AudioPlaying(currentWord: words[i]);
-        }
-      });
-    }
-  }
-
-  /// Starts story narration.
-  /// Uses ElevenLabs if available, falls back to device TTS.
   Future<void> play(String text) async {
     state = const AudioLoading();
 
@@ -63,13 +64,8 @@ class AudioNotifier extends Notifier<AudioState> {
       await _player.setFilePath(filePath);
 
       state = const AudioPlaying();
-
-      // Simulate word highlight for ElevenLabs playback too
-      _simulateWordHighlight(text);
-
       await _player.play();
 
-      // Wait for just_audio to complete
       await _player.playerStateStream.firstWhere(
         (s) => s.processingState == ProcessingState.completed,
       );
@@ -79,18 +75,12 @@ class AudioNotifier extends Notifier<AudioState> {
 
     } catch (_) {
       try {
+        // Set playing BEFORE speak()
         state = const AudioPlaying();
 
-        // Start word highlight simulation before speaking
-        // Timer runs independently — does not block speak()
-        _simulateWordHighlight(text);
-
-        // speak() blocks until TTS finishes
-        // awaitSpeakCompletion(true) set in TtsService.init()
+        // speak() blocks until TTS finishes — then calls onComplete
+        // manually — quiz appears reliably after this returns
         await _tts.speak(text);
-
-        debugPrint('TTS speak() returned — audio complete');
-        state = const AudioDone();
 
       } catch (e) {
         debugPrint('TTS error: $e');
@@ -99,21 +89,18 @@ class AudioNotifier extends Notifier<AudioState> {
     }
   }
 
-  /// Stops all audio playback.
   Future<void> stop() async {
     await _player.stop();
     await _tts.stop();
     state = const AudioIdle();
   }
 
-  /// Retries narration after an error.
   Future<void> retry(String text) async {
     await _elevenLabs.clearCache();
     await play(text);
   }
 }
 
-/// Global provider for audio state management.
 final audioProvider = NotifierProvider<AudioNotifier, AudioState>(
   AudioNotifier.new,
 );

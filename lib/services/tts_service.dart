@@ -1,49 +1,63 @@
-import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 
+/// Wraps flutter_tts with reliable completion detection.
+/// awaitSpeakCompletion called WITHOUT await — matches official example.
+/// focus: true on Android activates onRangeStart() for word callbacks.
+/// onComplete called manually after speak() — no callback dependency.
 class TtsService {
   final FlutterTts _tts = FlutterTts();
   bool _initialized = false;
-  Completer<void>? _completer;
+  Future<void>? _initFuture;
 
   Function(String word)? onWordSpoken;
   VoidCallback? onComplete;
   Function(String error)? onError;
 
-  Future<void> init() async {
+  /// Memoized init — prevents race conditions on multiple calls.
+  Future<void> init() {
+    _initFuture ??= _initInternal();
+    return _initFuture!;
+  }
+
+  Future<void> _initInternal() async {
     if (_initialized) return;
 
+    // Step 1 — awaitSpeakCompletion WITHOUT await
+    // Matches official flutter_tts example exactly
+    // Handlers register correctly while this runs in background
+    // ignore: unawaited_futures
+    _tts.awaitSpeakCompletion(true);
+
+    // Step 2 — Handlers immediately after awaitSpeakCompletion
     _tts.setStartHandler(() {
       debugPrint('TTS started');
     });
 
+    // Word highlight — requires Android 26+ and focus: true on speak()
+    // focus: true activates onRangeStart() which drives setProgressHandler
     _tts.setProgressHandler((text, startOffset, endOffset, word) {
       debugPrint('Word: $word');
       onWordSpoken?.call(word);
     });
 
+    // Kept as bonus — not relied on for quiz transition
+    // Quiz driven by manual onComplete after speak() returns
     _tts.setCompletionHandler(() {
-      debugPrint('TTS completed');
-      _completer?.complete();
-      onComplete?.call();
+      debugPrint('TTS completed (handler)');
     });
 
     _tts.setCancelHandler(() {
       debugPrint('TTS cancelled');
-      _completer?.complete();
     });
 
     _tts.setErrorHandler((error) {
       debugPrint('TTS error: $error');
-      _completer?.completeError(error.toString());
       onError?.call(error.toString());
     });
 
-    // false — allows progress callbacks to fire during speech
-    await _tts.awaitSpeakCompletion(true);
-
+    // Step 3 — Config after handlers
     final defaultEngine = await _tts.getDefaultEngine;
     debugPrint('Default TTS engine: $defaultEngine');
 
@@ -60,31 +74,34 @@ class TtsService {
     debugPrint('TtsService: initialized successfully');
   }
 
-  /// Speaks text and waits for completion via Completer.
-  /// awaitSpeakCompletion(false) allows progress callbacks to fire.
-  /// Completer bridges the gap — resolves when setCompletionHandler fires.
+  /// Speaks text and waits until TTS finishes.
+  /// focus: true activates onRangeStart() on Android —
+  /// required for setProgressHandler word callbacks to fire.
+  /// onComplete called manually after speak() returns.
   Future<void> speak(String text) async {
-    if (!_initialized) await init();
+    await init();
     await _tts.stop();
 
-    _completer = Completer<void>();
-    await _tts.speak(text);
+    // focus: true — Android only
+    // Activates onRangeStart() which drives setProgressHandler
+    // Without this word callbacks may not fire on Android
+    if (Platform.isAndroid) {
+      await _tts.speak(text, focus: true);
+    } else {
+      await _tts.speak(text);
+    }
 
-    // Wait for completion handler to fire
-    await _completer!.future;
-    _completer = null;
+    debugPrint('TTS speak() returned — calling onComplete manually');
+    onComplete?.call();
   }
 
   Future<void> stop() async {
-    _completer?.complete();
-    _completer = null;
     await _tts.stop();
   }
 
   Future<void> dispose() async {
-    _completer?.complete();
-    _completer = null;
     await _tts.stop();
     _initialized = false;
+    _initFuture = null;
   }
 }
