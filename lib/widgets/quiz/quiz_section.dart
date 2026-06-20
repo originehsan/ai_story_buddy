@@ -44,7 +44,7 @@ class _QuizSectionState extends ConsumerState<QuizSection>
 
     _confettiController = AnimationController(
       vsync: this,
-      duration: Duration(milliseconds: AppDimensions.animationSlow * 3),
+      duration: const Duration(seconds: 4), // 4 seconds — kids enjoy longer
     );
 
     _particles = [];

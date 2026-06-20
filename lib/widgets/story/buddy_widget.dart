@@ -9,8 +9,8 @@ import '../../models/quiz_state.dart';
 
 /// Animated buddy character with 3 distinct states.
 /// Portal glow and speech bubble make buddy feel alive.
-/// Uses a single Lottie JSON with frame-range control
-/// to avoid loading multiple animation files.
+/// Sound wave rings pulse during AudioPlaying — visual cue
+/// that buddy is actually speaking to the child.
 class BuddyWidget extends StatefulWidget {
   final AudioState audioState;
   final QuizState? quizState;
@@ -22,8 +22,9 @@ class BuddyWidget extends StatefulWidget {
 }
 
 class _BuddyWidgetState extends State<BuddyWidget>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
+    with TickerProviderStateMixin {
+  late final AnimationController _lottieController;
+  late final AnimationController _pulseController;
 
   static const double _fps = 29.97;
   static const double _idleStart = 0;
@@ -36,7 +37,14 @@ class _BuddyWidgetState extends State<BuddyWidget>
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(vsync: this);
+    _lottieController = AnimationController(vsync: this);
+
+    // Pulse controller for sound wave rings
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1200),
+    );
+
     _playIdle();
   }
 
@@ -52,43 +60,49 @@ class _BuddyWidgetState extends State<BuddyWidget>
   void _updateAnimation() {
     if (widget.quizState is QuizCorrect) {
       _playCelebrate();
+      _pulseController.stop();
       return;
     }
     switch (widget.audioState) {
       case AudioLoading():
-        _playTalking(); // buddy gets excited while loading
+        _playTalking();
+        _pulseController.repeat();
       case AudioPlaying():
         _playTalking();
+        _pulseController.repeat();
       case AudioDone():
       case AudioError():
         _playIdle();
+        _pulseController.stop();
+        _pulseController.reset();
       default:
         _playIdle();
+        _pulseController.stop();
+        _pulseController.reset();
     }
   }
 
   void _playIdle() {
-    _controller.duration = Duration(
+    _lottieController.duration = Duration(
       milliseconds: ((_idleEnd - _idleStart) / _fps * 1000).round(),
     );
-    _controller.repeat(min: _idleStart / 148, max: _idleEnd / 148);
+    _lottieController.repeat(min: _idleStart / 148, max: _idleEnd / 148);
   }
 
   void _playTalking() {
-    _controller.duration = Duration(
+    _lottieController.duration = Duration(
       milliseconds: ((_talkingEnd - _talkingStart) / _fps * 1000).round(),
     );
-    _controller.repeat(min: _talkingStart / 148, max: _talkingEnd / 148);
+    _lottieController.repeat(min: _talkingStart / 148, max: _talkingEnd / 148);
   }
 
   void _playCelebrate() {
-    _controller.duration = Duration(
+    _lottieController.duration = Duration(
       milliseconds: ((_celebEnd - _celebStart) / _fps * 1000).round(),
     );
-    _controller.repeat(min: _celebStart / 148, max: _celebEnd / 148);
+    _lottieController.repeat(min: _celebStart / 148, max: _celebEnd / 148);
   }
 
-  /// Returns correct speech bubble text based on current state.
   String _getSpeechText() {
     if (widget.quizState is QuizCorrect) return AppStrings.buddyCorrect;
     if (widget.quizState is QuizWrong) return AppStrings.buddyWrong;
@@ -102,9 +116,14 @@ class _BuddyWidgetState extends State<BuddyWidget>
     };
   }
 
+  bool get _isSpeaking =>
+      widget.audioState is AudioPlaying ||
+      widget.audioState is AudioLoading;
+
   @override
   void dispose() {
-    _controller.dispose();
+    _lottieController.dispose();
+    _pulseController.dispose();
     super.dispose();
   }
 
@@ -117,7 +136,7 @@ class _BuddyWidgetState extends State<BuddyWidget>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Speech bubble — appears above buddy
+          // Speech bubble
           AnimatedSwitcher(
             duration: const Duration(milliseconds: 300),
             child: _SpeechBubble(
@@ -129,10 +148,28 @@ class _BuddyWidgetState extends State<BuddyWidget>
 
           const SizedBox(height: AppDimensions.paddingS),
 
-          // Portal glow circle behind buddy
+          // Buddy with portal glow + sound wave rings
           Stack(
             alignment: Alignment.center,
             children: [
+              // Sound wave rings — only during speaking
+              if (_isSpeaking)
+                AnimatedBuilder(
+                  animation: _pulseController,
+                  builder: (context, _) {
+                    return CustomPaint(
+                      size: Size(
+                        AppDimensions.buddySize + 100,
+                        AppDimensions.buddySize + 100,
+                      ),
+                      painter: _SoundWavePainter(
+                        progress: _pulseController.value,
+                        color: AppColors.primary,
+                      ),
+                    );
+                  },
+                ),
+
               // Outer glow ring
               AnimatedContainer(
                 duration: const Duration(milliseconds: 500),
@@ -176,12 +213,12 @@ class _BuddyWidgetState extends State<BuddyWidget>
               // Buddy Lottie animation
               Lottie.asset(
                 'assets/animations/buddy.json',
-                controller: _controller,
+                controller: _lottieController,
                 width: AppDimensions.buddySize,
                 height: AppDimensions.buddySize,
                 fit: BoxFit.contain,
                 onLoaded: (composition) {
-                  _controller.duration = composition.duration;
+                  _lottieController.duration = composition.duration;
                   _playIdle();
                 },
               ),
@@ -193,8 +230,45 @@ class _BuddyWidgetState extends State<BuddyWidget>
   }
 }
 
+/// Draws 3 concentric pulsing sound wave rings around buddy.
+/// Rings expand outward and fade — classic speaking indicator.
+/// Pure CustomPainter — zero packages needed.
+class _SoundWavePainter extends CustomPainter {
+  final double progress;
+  final Color color;
+
+  const _SoundWavePainter({
+    required this.progress,
+    required this.color,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final maxRadius = size.width / 2;
+    final minRadius = maxRadius * 0.55;
+
+    // Draw 3 rings with staggered phase
+    for (int i = 0; i < 3; i++) {
+      final phase = (progress + i / 3) % 1.0;
+      final radius = minRadius + (maxRadius - minRadius) * phase;
+      final opacity = (1.0 - phase) * 0.5;
+
+      final paint = Paint()
+        ..color = color.withValues(alpha: opacity)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0;
+
+      canvas.drawCircle(center, radius, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SoundWavePainter oldDelegate) =>
+      oldDelegate.progress != progress;
+}
+
 /// Speech bubble widget — appears above buddy.
-/// Tail points downward toward buddy.
 class _SpeechBubble extends StatelessWidget {
   final String text;
   final bool isSuccess;
@@ -233,7 +307,7 @@ class _SpeechBubble extends StatelessWidget {
           ),
         ),
 
-        // Bubble tail — points down toward buddy
+        // Bubble tail
         CustomPaint(
           size: const Size(16, 8),
           painter: _BubbleTailPainter(
@@ -245,7 +319,6 @@ class _SpeechBubble extends StatelessWidget {
   }
 }
 
-/// Draws the downward triangle tail of the speech bubble.
 class _BubbleTailPainter extends CustomPainter {
   final Color color;
   const _BubbleTailPainter({required this.color});
